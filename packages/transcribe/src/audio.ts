@@ -108,6 +108,14 @@ async function unreadableInput(inputPath: string, stderr: string): Promise<strin
 /** ffmpeg's stderr when it could not open the input at all. */
 const OPEN_FAILED_RE = /No such file|Invalid data found|Permission denied|Is a directory|Error opening input/i;
 
+/** The line ffmpeg prints once it has opened the input, ahead of the file name and metadata. */
+const OPENED_RE = /(?:^|\n)Input #0, /;
+
+/** An opened file's name and metadata can hold the same words as an error, so they only count when it was not opened. */
+function openFailed(stderr: string): boolean {
+  return !OPENED_RE.test(stderr) && OPEN_FAILED_RE.test(stderr);
+}
+
 /**
  * The container's own duration line, indented exactly two spaces. Metadata is
  * printed before it and indented further, even on a value's continuation
@@ -141,7 +149,7 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   const hasAudio = countAudioStreamLines(header.stderr) > 0;
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
-  if (OPEN_FAILED_RE.test(header.stderr)) {
+  if (openFailed(header.stderr)) {
     throw new Error((await unreadableInput(inputPath, header.stderr)) ?? `ffmpeg could not read ${inputPath}`);
   }
   const decode = await runFfmpeg(
@@ -160,7 +168,7 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
 export async function countAudioTracks(inputPath: string, signal?: AbortSignal): Promise<number> {
   const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
   const streams = countAudioStreamLines(header.stderr);
-  if (streams === 0 && OPEN_FAILED_RE.test(header.stderr)) {
+  if (streams === 0 && openFailed(header.stderr)) {
     throw new Error((await unreadableInput(inputPath, header.stderr)) ?? `ffmpeg could not read ${inputPath}`);
   }
   return streams;

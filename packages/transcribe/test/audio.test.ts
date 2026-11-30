@@ -4,7 +4,7 @@ import { open, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { countAudioTracks, detectSilences, extractAudio, ffmpegPath, measureMeanVolume, probeMedia, readWavInfo, readWavSlice, wavFromPcm } from "../src/audio.js";
+import { countAudioTracks, detectSilences, extractAudio, ffmpegPath, measureMeanVolume, NoAudioTrackError, probeMedia, readWavInfo, readWavSlice, wavFromPcm } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import type { AudioTrack } from "../src/types.js";
 import { fakeServer, ffmpeg, hasFfmpeg, json, tempDir } from "./helpers.js";
@@ -111,6 +111,40 @@ describe.skipIf(!hasFfmpeg)("audio streams written in metadata", () => {
     const out = join(dir, "titled-tone.wav");
     await extractAudio(titled, out, undefined, "mix");
     expect((await readWavInfo(out)).durationSec).toBeGreaterThan(0.9);
+  });
+});
+
+describe.skipIf(!hasFfmpeg)("error phrases in a file name or title", () => {
+  // A live WebM has no duration in its header, so probeMedia goes on to check whether ffmpeg opened it.
+  const liveWebm = (name: string, title: string) => {
+    const path = join(dir, name);
+    ff(["-f", "lavfi", "-i", "color=s=64x64:r=10:d=1", "-c:v", "libvpx", "-metadata", `title=${title}`, "-live", "1", path]);
+    return path;
+  };
+
+  it.each([
+    ["the name", "Permission denied on save.webm", "Demo"],
+    ["the title", "titled-live.webm", "Bug: No such file or directory"],
+    ["the title on its own line", "titled-live.webm", "Bug\nError opening input: Permission denied"],
+  ])("probes a file with an error phrase in %s", async (_name, file, title) => {
+    const { durationSec, hasAudio } = await probeMedia(liveWebm(file, title));
+    expect(durationSec).toBeGreaterThan(0.8);
+    expect(hasAudio).toBe(false);
+  });
+
+  it("counts no tracks in a silent video with an error phrase in its name", async () => {
+    const named = join(dir, "Permission denied.mp4");
+    copyFileSync(silentVideo, named);
+    expect(await countAudioTracks(named)).toBe(0);
+    await expect(extractAudio(named, join(dir, "named.wav"), undefined, 0)).rejects.toThrow(NoAudioTrackError);
+  });
+
+  it("still says when ffmpeg could not read the file", async () => {
+    // The list is there, but the clip it names is not.
+    const list = join(tempDir(), "list.ffconcat");
+    writeFileSync(list, "ffconcat version 1.0\nfile missing.mp4\n");
+    await expect(probeMedia(list)).rejects.toThrow(`ffmpeg could not read ${list}`);
+    await expect(countAudioTracks(list)).rejects.toThrow(`ffmpeg could not read ${list}`);
   });
 });
 
